@@ -1,11 +1,19 @@
+# Render Blueprint — 100% Free Tier Web Service ($0/month)
+# Weekly background data fetching & optional email alerts run on free GitHub Actions:
+#   .github/workflows/fetch_trends.yml
+#   .github/workflows/send_alerts.yml
+
 services:
   - type: web
     name: betrendy
     runtime: python
     plan: free
+    healthCheckPath: /api/health
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app --workers 2 --threads 2 --timeout 60
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
       - key: FLASK_ENV
         value: "production"
       - key: FLASK_DEBUG
@@ -27,48 +35,4 @@ services:
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       - key: SERPAPI_API_KEY
-        sync: false
-
-  # Scheduled background job: runs every Sunday at 03:00 UTC (never during user requests)
-  - type: cron
-    name: betrendy-fetch-trends
-    runtime: python
-    schedule: "0 3 * * 0"
-    buildCommand: pip install -r requirements.txt
-    startCommand: python -m jobs.fetch_trends_job --geo IN --timeframes "today 3-m,today 12-m"
-    envVars:
-      - key: FLASK_ENV
-        value: "production"
-      - key: TRENDS_PROVIDER
-        value: "serpapi"
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_ANON_KEY
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
-      - key: SERPAPI_API_KEY
-        sync: false
-
-  # Optional weekly email alerts: Sundays at 06:00 UTC (skips cleanly if RESEND_API_KEY unset)
-  - type: cron
-    name: betrendy-weekly-alerts
-    runtime: python
-    schedule: "0 6 * * 0"
-    buildCommand: pip install -r requirements.txt
-    startCommand: python -m jobs.send_alerts_job
-    envVars:
-      - key: FLASK_ENV
-        value: "production"
-      - key: APP_BASE_URL
-        sync: false
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_ANON_KEY
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
-      - key: RESEND_API_KEY
-        sync: false
-      - key: ALERTS_FROM_EMAIL
         sync: false
