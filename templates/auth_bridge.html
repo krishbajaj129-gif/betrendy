@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block title %}Completing Sign In | BeTrendy{% endblock %}
+
+{% block content %}
+<div class="container">
+  <div class="auth-wrapper">
+    <div class="auth-card" style="text-align: center;">
+      <h1 class="auth-title">Completing sign-in…</h1>
+      <p id="bridgeStatus" class="auth-subtitle">Please wait while we verify your secure link.</p>
+      <a href="{{ url_for('login') }}" class="btn btn-outline btn-sm">Back to Login</a>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(async () => {
+  const hash = window.location.hash.replace(/^#/, "");
+  const params = new URLSearchParams(hash);
+  const accessToken = params.get("access_token");
+  const refreshToken = params.get("refresh_token");
+  const type = params.get("type") || "";
+  const statusEl = document.getElementById("bridgeStatus");
+
+  if (!accessToken || !refreshToken) {
+    if (statusEl) statusEl.textContent = "This link is missing or expired. Please request a new one.";
+    return;
+  }
+
+  // Clear tokens from URL immediately
+  history.replaceState(null, "", window.location.pathname);
+
+  const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  try {
+    const res = await fetch("/auth/callback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+      body: JSON.stringify({ access_token: accessToken, refresh_token: refreshToken, type })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.redirect) {
+      window.location.href = data.redirect;
+    } else if (statusEl) {
+      statusEl.textContent = data.error || "Could not verify link. Please try again.";
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = "Network error verifying link.";
+  }
+})();
+</script>
+{% endblock %}

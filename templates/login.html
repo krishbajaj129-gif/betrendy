@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Log In | BeTrendy Fashion Intelligence{% endblock %}
+{% block title %}Log In | BeTrendy{% endblock %}
 
 {% block content %}
 <div class="container">
@@ -8,38 +8,66 @@
     <div class="auth-card">
       <div class="auth-logo-wrapper">
         <a href="{{ url_for('index') }}" title="Back to home">
-          <img src="{{ url_for('static', filename='images/logo-light-bg.png') }}" alt="BeTrendy" class="auth-logo-img">
+          <img src="{{ url_for('static', filename='images/logo-black.png') }}" alt="BeTrendy" class="auth-logo-img">
         </a>
       </div>
       <h1 class="auth-title">Welcome Back</h1>
-      <p class="auth-subtitle">Log in to view and manage your saved favourite fashion trends.</p>
+      <p class="auth-subtitle">Log in to manage your watchlist and trend alerts.</p>
 
-      <form method="POST" action="{{ url_for('login') }}{% if request.args.get('next') %}?next={{ request.args.get('next') }}{% endif %}">
-        <!-- CSRF Token -->
+      {% if locked_seconds %}
+        <div
+          id="loginLockoutBanner"
+          class="alert alert-danger lockout-banner"
+          role="alert"
+          data-locked-seconds="{{ locked_seconds }}"
+          data-locked-until="{{ locked_until or '' }}"
+        >
+          <div>
+            <strong id="lockoutStatusText">Account temporarily locked after 3 wrong attempts.</strong>
+            <div style="margin-top: 0.35rem;">
+              Try again in <strong id="lockoutCountdown" style="font-variant-numeric: tabular-nums;">15:00</strong>,
+              or <a href="{{ url_for('forgot_password') }}" style="text-decoration: underline;">reset your password</a>.
+            </div>
+          </div>
+        </div>
+      {% endif %}
+
+      <a href="{{ url_for('auth_google') }}" class="btn btn-outline btn-google" style="width: 100%; margin-bottom: 1rem;">
+        Continue with Google
+      </a>
+
+      <div class="auth-divider"><span>or continue with email</span></div>
+
+      <form method="POST" action="{{ url_for('login') }}{% if next_page %}?next={{ next_page | urlencode }}{% endif %}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if next_page %}<input type="hidden" name="next" value="{{ next_page }}">{% endif %}
 
         <div class="form-group">
-          <label for="username" class="form-label">Username</label>
-          <input type="text" id="username" name="username" class="form-control" placeholder="e.g. fashionfanatic" required autofocus value="{{ username or '' }}">
+          <label for="email" class="form-label">Email address</label>
+          <input type="email" id="email" name="email" class="form-control" placeholder="you@example.com" autocomplete="email" required autofocus value="{{ email or '' }}">
         </div>
 
         <div class="form-group">
-          <label for="password" class="form-label">Password</label>
-          <input type="password" id="password" name="password" class="form-control" placeholder="••••••••" required>
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <label for="password" class="form-label" style="margin-bottom: 0;">Password</label>
+            <a href="{{ url_for('forgot_password') }}" style="font-size: 0.82rem; font-weight: 700; color: var(--primary-pink);">Forgot password?</a>
+          </div>
+          <div class="pw-input-wrap" style="margin-top: 0.4rem;">
+            <input type="password" id="password" name="password" class="form-control" placeholder="••••••••" autocomplete="current-password" required>
+            <button type="button" class="pw-toggle-btn" data-target="password" aria-pressed="false">Show</button>
+          </div>
         </div>
 
-        <div class="form-group form-check" style="margin-bottom: 1.5rem;">
-          <input type="checkbox" id="remember" name="remember" checked>
-          <label for="remember">Remember me on this browser</label>
-        </div>
-
-        <button type="submit" class="btn btn-primary" style="width: 100%;">
+        <button type="submit" id="loginSubmitBtn" class="btn btn-primary" style="width: 100%; margin-top: 0.5rem;">
           Log in to BeTrendy
         </button>
       </form>
 
       <div class="auth-footer">
         Don't have an account yet? <a href="{{ url_for('register') }}">Create an account</a>
+        <div style="margin-top: 0.4rem; font-size: 0.82rem;">
+          Need a verification link? <a href="{{ url_for('verify_email') }}">Resend verification email</a>
+        </div>
       </div>
     </div>
   </div>

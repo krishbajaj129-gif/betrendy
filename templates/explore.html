@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+
+{% block title %}{{ page_title }} | BeTrendy{% endblock %}
+{% block meta_description %}{{ page_subtitle or 'Explore Indian fashion search trends by gender, category, and clothing type.' }}{% endblock %}
+
+{% block content %}
+<div class="container" style="padding-top: 1.5rem; padding-bottom: 3rem;">
+
+  <!-- Breadcrumbs -->
+  <nav class="breadcrumbs" aria-label="Breadcrumb">
+    {% for crumb in breadcrumbs %}
+      {% if crumb.url and not loop.last %}
+        <a href="{{ crumb.url }}">{{ crumb.label }}</a>
+        <span class="crumb-sep" aria-hidden="true">›</span>
+      {% else %}
+        <span aria-current="page">{{ crumb.label }}</span>
+      {% endif %}
+    {% endfor %}
+  </nav>
+
+  <section class="explore-header">
+    <div>
+      <h1 class="brand-font" style="font-size: 2.2rem; margin-bottom: 0.4rem;">{{ page_title }}</h1>
+      {% if page_subtitle %}
+        <p style="color: var(--text-secondary); max-width: 720px;">{{ page_subtitle }}</p>
+      {% endif %}
+    </div>
+    {% if analysis.last_updated %}
+      <span class="freshness-chip {% if analysis.is_stale %}stale{% endif %}">
+        Last updated: {{ analysis.last_updated[:10] }}{% if analysis.is_stale %} (Stale){% endif %}
+      </span>
+    {% endif %}
+  </section>
+
+  {% if analysis.is_stale and analysis.stale_notice %}
+    <div class="sample-banner" style="margin-top: 1rem;">
+      <span>⚠️</span>
+      <span>{{ analysis.stale_notice }}</span>
+    </div>
+  {% endif %}
+
+  <!-- Gender quick switcher -->
+  <div class="explore-tabs">
+    <a href="{{ url_for('explore') }}" class="pill-opt {% if not active_gender %}active{% endif %}">All</a>
+    <a href="{{ url_for('explore_gender', gender='men') }}" class="pill-opt {% if active_gender == 'men' %}active{% endif %}">Men</a>
+    <a href="{{ url_for('explore_gender', gender='women') }}" class="pill-opt {% if active_gender == 'women' %}active{% endif %}">Women</a>
+  </div>
+
+  <!-- Category pills (from Supabase) -->
+  {% if categories_list and not active_sub %}
+    <section class="category-chip-grid" aria-label="Categories">
+      {% for cat in categories_list %}
+        <a
+          href="{{ url_for('explore_category', gender=cat.gender, category_slug=cat.slug) }}"
+          class="category-chip-card {% if active_category and active_category.id == cat.id %}active{% endif %}"
+        >
+          <span class="category-chip-gender">{{ cat.gender }}</span>
+          <strong>{{ cat.name }}</strong>
+          <span class="category-chip-count">{{ cat.keyword_count }} tracked</span>
+        </a>
+      {% endfor %}
+    </section>
+  {% endif %}
+
+  <!-- Subcategory Group Cards (e.g. Pants, Jeans, Shorts inside Bottomwear) -->
+  {% if sub_groups %}
+    <section class="subcategory-bar" aria-label="Style groups">
+      <h2 class="section-title" style="font-size: 1.2rem; margin-bottom: 0.75rem;">Browse by Type</h2>
+      <div class="sub-chip-list">
+        <a
+          href="{{ url_for('explore_category', gender=active_gender, category_slug=active_category.slug) }}"
+          class="forecast-chip {% if not active_sub %}selected{% endif %}"
+        >All {{ active_category.name }}</a>
+        {% for sub in sub_groups %}
+          <a
+            href="{{ url_for('explore_subcategory', gender=active_gender, category_slug=active_category.slug, sub_slug=sub.slug) }}"
+            class="forecast-chip {% if active_sub and active_sub.id == sub.id %}selected{% endif %}"
+          >{{ sub.name }} ({{ sub.keyword_count }})</a>
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
+
+  <!-- Search & Filters -->
+  <form method="GET" class="control-bar" style="margin-top: 1.5rem;">
+    <div class="control-bar-grid">
+      <div class="search-input-wrap" style="flex: 1;">
+        <span class="search-icon">🔍</span>
+        <input type="text" name="q" class="search-input" placeholder="Search styles (e.g. cargo, chikankari, linen)..." value="{{ search_q }}">
+      </div>
+
+      <div class="filter-group">
+        <label for="statusSelect" class="filter-label">Status:</label>
+        <select id="statusSelect" name="status" class="custom-select">
+          <option value="">All</option>
+          {% for st in ('Rising', 'Stable', 'Declining', 'Insufficient Data') %}
+            <option value="{{ st }}" {% if status_filter == st %}selected{% endif %}>{{ st }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="filter-group">
+        <label for="sortSelect" class="filter-label">Sort:</label>
+        <select id="sortSelect" name="sort" class="custom-select">
+          <option value="growth" {% if sort_by == 'growth' %}selected{% endif %}>Growth %</option>
+          <option value="score" {% if sort_by == 'score' %}selected{% endif %}>Current Score</option>
+          <option value="name" {% if sort_by == 'name' %}selected{% endif %}>Name (A–Z)</option>
+        </select>
+      </div>
+
+      <div class="filter-group">
+        <label for="tfSelect" class="filter-label">Range:</label>
+        <select id="tfSelect" name="timeframe" class="custom-select">
+          <option value="today 3-m" {% if current_timeframe == 'today 3-m' %}selected{% endif %}>3 Months</option>
+          <option value="today 12-m" {% if current_timeframe == 'today 12-m' %}selected{% endif %}>12 Months</option>
+          <option value="today 5-y" {% if current_timeframe == 'today 5-y' %}selected{% endif %}>5 Years</option>
+        </select>
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+    </div>
+  </form>
+
+  <!-- Style Type Cards -->
+  {% if items %}
+    <div class="explore-grid">
+      {% for item in items %}
+        <a href="{{ url_for('trend_detail', slug=item.slug) }}?geo={{ current_geo }}&timeframe={{ current_timeframe | urlencode }}" class="explore-type-card">
+          <div class="explore-card-media">
+            <img
+              src="{{ url_for('static', filename='images/' ~ (item.slug | lower) ~ '.jpg') }}"
+              alt="{{ item.display_name }}"
+              class="hang-tag-img"
+              loading="lazy"
+              onerror="this.onerror=null; this.src='{{ url_for('static', filename='images/default-item.svg') }}';"
+            >
+          </div>
+          <div class="explore-card-body">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem;">
+              <h3>{{ item.display_name }}</h3>
+              <span class="status-pill {% if item.status == 'Rising' %}status-rising{% elif item.status == 'Declining' %}status-declining{% else %}status-stable{% endif %}">
+                {{ item.status }}
+              </span>
+            </div>
+            <div class="explore-card-meta">
+              <span>Score: <strong>{{ item.current_score if item.current_score is not none else '—' }}</strong></span>
+              <span>Growth: <strong>{% if item.growth_rate is not none %}{{ '+' if item.growth_rate > 0 else '' }}{{ item.growth_rate }}%{% else %}—{% endif %}</strong></span>
+            </div>
+          </div>
+        </a>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <div class="empty-state-icon">🧭</div>
+      <h2 style="font-size: 1.4rem; margin-bottom: 0.5rem;">No active styles found here yet</h2>
+      <p style="color: var(--text-secondary); max-width: 480px; margin: 0 auto 1.25rem;">
+        Seed the taxonomy via <code>migrations/003_seed_taxonomy.sql</code>, run the scheduled fetch job, or clear your filters.
+      </p>
+      <a href="{{ url_for('explore') }}" class="btn btn-outline btn-sm">Clear filters</a>
+    </div>
+  {% endif %}
+
+</div>
+{% endblock %}

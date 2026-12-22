@@ -8,33 +8,55 @@
     <div class="auth-card">
       <div class="auth-logo-wrapper">
         <a href="{{ url_for('index') }}" title="Back to home">
-          <img src="{{ url_for('static', filename='images/logo-light-bg.png') }}" alt="BeTrendy" class="auth-logo-img">
+          <img src="{{ url_for('static', filename='images/logo-black.png') }}" alt="BeTrendy" class="auth-logo-img">
         </a>
       </div>
       <h1 class="auth-title">Join BeTrendy</h1>
-      <p class="auth-subtitle">Create a free profile to track your favourite fashion silhouettes.</p>
+      <p class="auth-subtitle">Create a free account to save and track fashion trends.</p>
+
+      <a href="{{ url_for('auth_google') }}" class="btn btn-outline btn-google" style="width: 100%; margin-bottom: 1rem;">
+        Sign up with Google
+      </a>
+
+      <div class="auth-divider"><span>or sign up with email</span></div>
 
       <form method="POST" action="{{ url_for('register') }}">
-        <!-- CSRF Token -->
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
         <div class="form-group">
-          <label for="username" class="form-label">Username</label>
-          <input type="text" id="username" name="username" class="form-control" placeholder="Choose a username (3-30 chars)" required autofocus value="{{ username or '' }}">
+          <label for="display_name" class="form-label">Display Name</label>
+          <input type="text" id="display_name" name="display_name" class="form-control" placeholder="e.g. Aarav" minlength="2" maxlength="50" autocomplete="name" value="{{ display_name or '' }}">
+        </div>
+
+        <div class="form-group">
+          <label for="email" class="form-label">Email address</label>
+          <input type="email" id="email" name="email" class="form-control" placeholder="you@example.com" autocomplete="email" required value="{{ email or '' }}">
         </div>
 
         <div class="form-group">
           <label for="password" class="form-label">Password</label>
-          <input type="password" id="password" name="password" class="form-control" placeholder="At least 6 characters" minlength="6" required>
+          <div class="pw-input-wrap">
+            <input type="password" id="password" name="password" class="form-control" placeholder="8+ chars, upper/lower, number, symbol" minlength="8" maxlength="128" autocomplete="new-password" required>
+            <button type="button" class="pw-toggle-btn" data-target="password" aria-pressed="false">Show</button>
+          </div>
+          <div class="pw-meter" data-strength-for="password" aria-live="polite">
+            <div class="pw-meter-bar"><div class="pw-meter-fill" data-score="0"></div></div>
+            <span class="pw-meter-label">Enter a password</span>
+            <ul class="pw-req-list">
+              <li data-check="length">8+ characters</li>
+              <li data-check="caseMix">Upper &amp; lower case</li>
+              <li data-check="digit">One number</li>
+              <li data-check="symbolOrLong">Symbol or 12+ chars</li>
+            </ul>
+          </div>
         </div>
 
         <div class="form-group">
           <label for="confirm_password" class="form-label">Confirm Password</label>
-          <input type="password" id="confirm_password" name="confirm_password" class="form-control" placeholder="Re-type your password" minlength="6" required>
-        </div>
-
-        <div style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 1.25rem;">
-          🔒 Security Notice: Passwords are automatically hashed via Werkzeug's modern scrypt/pbkdf2 algorithm before storing in the SQLite database.
+          <div class="pw-input-wrap">
+            <input type="password" id="confirm_password" name="confirm_password" class="form-control" placeholder="Re-type your password" minlength="8" autocomplete="new-password" required>
+            <button type="button" class="pw-toggle-btn" data-target="confirm_password" aria-pressed="false">Show</button>
+          </div>
         </div>
 
         <button type="submit" class="btn btn-primary" style="width: 100%;">

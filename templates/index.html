@@ -1,24 +1,24 @@
 {% extends "base.html" %}
 
-{% block title %}BeTrendy | Live Streetwear & Fashion Trend Analyzer{% endblock %}
+{% block title %}BeTrendy | Real Fashion Search Trends &amp; Forecasts{% endblock %}
 
 {% block content %}
 <div class="container">
 
-  <!-- Sample Data Alert Notice Banner (Updated dynamically if sample mode or rate limit fallback occurs) -->
-  <div id="sampleNoticeBanner" class="sample-banner" style="display: none;">
-    <span>⚡</span>
-    <span id="sampleNoticeText">Showing sample data.</span>
+  <!-- Real-data freshness / stale warning banner (never shows sample data) -->
+  <div id="dataFreshnessBanner" class="sample-banner" style="display: none;">
+    <span id="dataFreshnessIcon">🕒</span>
+    <span id="dataFreshnessText"></span>
   </div>
 
   <!-- HERO SECTION -->
   <section class="hero-section">
-    <div class="hero-pill">🔥 Live Fashion Intelligence</div>
+    <div class="hero-pill">Real Search Interest Data</div>
     <h1 class="hero-title" id="heroHeadline">
-      Tracking Streetwear Waves in <span class="highlight">Real Time</span>
+      Real Search Interest, Tracked <span class="highlight">Weekly</span>
     </h1>
     <p class="hero-subtitle">
-      Powered by Google Trends and explainable scikit-learn forecasting. Compare search velocity, spot viral silhouettes, and anticipate what will hit the racks next.
+      Backed by scheduled Google Trends snapshots and backtested forecasts. Compare search velocity, spot rising styles, and see when a forecast isn't reliable enough to trust.
     </p>
   </section>
 
@@ -26,26 +26,23 @@
   <section class="hang-tags-section">
     <div class="section-header">
       <h2 class="section-title">
-        <span>Top 3 Rising Silhouettes</span>
+        <span>Top 3 Rising Styles</span>
       </h2>
-      <span style="font-size: 0.85rem; font-weight: 700; color: var(--text-muted);">
-        Highest growth momentum over baseline
+      <span id="heroLastUpdated" style="font-size: 0.85rem; font-weight: 700; color: var(--text-muted);">
+        Loading freshness...
       </span>
     </div>
 
-    <!-- 3 Hang Tag Cards Container -->
     <div class="tags-grid" id="hangTagsContainer">
-      <!-- Injected by JavaScript or fallback loading state -->
-      <div class="hang-tag-card" style="opacity: 0.6; min-height: 380px; display: flex; align-items: center; justify-content: center;">
-        <span style="font-weight: 700;">Loading trend cards...</span>
-      </div>
+      <div class="skeleton skeleton-card" aria-hidden="true"></div>
+      <div class="skeleton skeleton-card" aria-hidden="true"></div>
+      <div class="skeleton skeleton-card" aria-hidden="true"></div>
     </div>
   </section>
 
   <!-- FILTER & CONTROL BAR -->
   <section class="control-bar" aria-label="Filters and search options">
     <div class="control-bar-grid">
-      <!-- Gender / Category Filter -->
       <div class="filter-group">
         <span class="filter-label">Collection:</span>
         <div class="pill-selector" id="categoryFilter">
@@ -55,101 +52,91 @@
         </div>
       </div>
 
-      <!-- Region Geo Filter -->
       <div class="filter-group">
         <label for="geoSelect" class="filter-label">Region:</label>
         <select id="geoSelect" class="custom-select">
-          <option value="IN" {% if current_geo == 'IN' %}selected{% endif %}>🇮🇳 India</option>
-          <option value="ALL" {% if current_geo == 'ALL' %}selected{% endif %}>🌐 Worldwide</option>
-          <option value="US" {% if current_geo == 'US' %}selected{% endif %}>🇺🇸 United States</option>
-          <option value="GB" {% if current_geo == 'GB' %}selected{% endif %}>🇬🇧 United Kingdom</option>
+          <option value="IN" {% if current_geo == 'IN' %}selected{% endif %}>India</option>
+          <option value="ALL" {% if current_geo == 'ALL' %}selected{% endif %}>Worldwide</option>
+          <option value="US" {% if current_geo == 'US' %}selected{% endif %}>United States</option>
+          <option value="GB" {% if current_geo == 'GB' %}selected{% endif %}>United Kingdom</option>
         </select>
       </div>
 
-      <!-- Timeframe Range Filter -->
       <div class="filter-group">
         <label for="timeframeSelect" class="filter-label">Range:</label>
         <select id="timeframeSelect" class="custom-select">
-          <option value="today 3-m" {% if current_timeframe == 'today 3-m' %}selected{% endif %}>3 Months</option>
+          <option value="today 3-m" {% if current_timeframe == 'today 3-m' %}selected{% endif %}>3 Months (weekly)</option>
           <option value="today 12-m" {% if current_timeframe == 'today 12-m' %}selected{% endif %}>12 Months</option>
           <option value="today 5-y" {% if current_timeframe == 'today 5-y' %}selected{% endif %}>5 Years</option>
         </select>
       </div>
 
-      <!-- Realtime Search Box -->
       <div class="search-input-wrap">
         <span class="search-icon">🔍</span>
         <input type="text" id="searchInput" class="search-input" placeholder="Filter clothing items..." aria-label="Filter items by name">
       </div>
 
-      <!-- Custom Item Box -->
-      <form id="customItemForm" class="custom-item-form" title="Track any custom clothing item keyword">
-        <input type="text" id="customItemInput" class="custom-item-input" placeholder="+ Add item..." aria-label="Add custom fashion item">
-        <button type="submit" class="btn btn-primary btn-sm">Add</button>
+      <form id="customItemForm" class="custom-item-form" title="Request a new clothing item keyword">
+        <input type="text" id="customItemInput" class="custom-item-input" placeholder="+ Request item..." aria-label="Request custom fashion item">
+        <button type="submit" class="btn btn-primary btn-sm">Request</button>
       </form>
     </div>
   </section>
 
-  <!-- CHARTS SECTION: BIGGEST MOVERS & MULTI-ITEM FORECAST -->
-  <section class="charts-grid">
-    <!-- Chart 1: Biggest Movers (Horizontal Bar Chart) -->
+  <!-- CHARTS SECTION -->
+  <section class="charts-grid reveal">
     <div class="chart-card">
       <div class="chart-header">
         <div>
           <h3 class="chart-title">Biggest Movers</h3>
           <p class="chart-subtitle">Growth percentage comparing recent window vs baseline window.</p>
+          <p class="chart-subtitle" id="moversLastUpdated" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.25rem;">Last updated: —</p>
         </div>
       </div>
       <div class="chart-canvas-container">
         <canvas id="moversChart"></canvas>
       </div>
       <div class="chart-note">
-        <span>💡 Green indicates Rising (&ge; +15%), Red indicates Declining (&le; -15%), Amber is Stable.</span>
+        <span>Green = Rising (&ge; +15%), Red = Declining (&le; -15%), Amber = Stable. Items with too little data are excluded.</span>
       </div>
     </div>
 
-    <!-- Chart 2: Trend Lines & 8-Week Predictive Forecast -->
     <div class="chart-card">
       <div class="chart-header">
         <div>
           <h3 class="chart-title">Trend Lines &amp; 8-Week Forecast</h3>
-          <p class="chart-subtitle">Compare up to 5 items over time with dashed linear regression forecast.</p>
+          <p class="chart-subtitle">Compare up to 5 items. Unreliable forecasts are automatically hidden.</p>
+          <p class="chart-subtitle" id="forecastLastUpdated" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.25rem;">Last updated: —</p>
         </div>
       </div>
 
-      <!-- Item Selection Chips for Forecast Comparison -->
-      <div class="forecast-selector-wrap" id="forecastChipsContainer">
-        <!-- Rendered by JS -->
-      </div>
+      <div class="forecast-selector-wrap" id="forecastChipsContainer"></div>
 
       <div class="chart-canvas-container">
         <canvas id="forecastChart"></canvas>
       </div>
 
-      <!-- Prediction Trajectory Badges -->
-      <div class="forecast-trajectories" id="forecastTrajectoriesList">
-        <!-- Injected by JS -->
-      </div>
+      <div class="forecast-trajectories" id="forecastTrajectoriesList"></div>
 
       <div class="chart-note">
-        <span>ℹ️ Prediction based on past search interest. It is an estimate, not a guarantee.</span>
+        <span>Estimate based on past search interest, not a guarantee. Scores are relative (0–100), not search counts.</span>
       </div>
     </div>
   </section>
 
   <!-- ALL ITEMS TABLE SECTION -->
-  <section class="table-section">
+  <section class="table-section reveal">
     <div class="table-card">
       <div class="table-toolbar">
         <div>
           <h3 style="font-size: 1.2rem; font-weight: 800;">All Tracked Clothing Items</h3>
           <p style="font-size: 0.85rem; color: var(--text-secondary); margin-top: 0.2rem;" id="tableSummaryCount">
-            Showing all items
+            Loading items...
           </p>
         </div>
         <div>
           <button type="button" id="downloadCsvBtn" class="btn btn-outline btn-sm">
-            📥 Download CSV
+            Download CSV
           </button>
         </div>
       </div>
@@ -170,7 +157,7 @@
           <tbody id="itemsTableBody">
             <tr>
               <td colspan="7" style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
-                Loading trend catalog...
+                Loading real trend catalog...
               </td>
             </tr>
           </tbody>

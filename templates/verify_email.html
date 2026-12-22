@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block title %}Verify Email | BeTrendy{% endblock %}
+
+{% block content %}
+<div class="container">
+  <div class="auth-wrapper">
+    <div class="auth-card">
+      <h1 class="auth-title">Check Your Inbox</h1>
+      <p class="auth-subtitle">We've sent a confirmation link to verify your email address. Didn't get it? Request another link below.</p>
+
+      <form method="POST" action="{{ url_for('verify_email') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="form-group">
+          <label for="email" class="form-label">Email address</label>
+          <input type="email" id="email" name="email" class="form-control" placeholder="you@example.com" autocomplete="email" required value="{{ email or '' }}">
+        </div>
+        <button type="submit" class="btn btn-primary" style="width: 100%;">Resend verification link</button>
+      </form>
+
+      <div class="auth-footer">
+        Already verified? <a href="{{ url_for('login') }}">Log in here</a>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

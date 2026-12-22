@@ -3,8 +3,19 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#090a0f">
   <title>{% block title %}BeTrendy | Fashion Trend Analyzer & Predictor{% endblock %}</title>
-  <meta name="description" content="{% block meta_description %}AI and Google Trends powered fashion trend analyzer. Track rising streetwear, forecast upcoming silhouettes, and save your favourite looks.{% endblock %}">
+  <meta name="description" content="{% block meta_description %}Track real Google Trends fashion search interest in India, compare clothing styles side by side, and view backtested weekly forecasts.{% endblock %}">
+  <link rel="canonical" href="{% block canonical_url %}{{ app_base_url }}{{ request.path }}{% endblock %}">
+  <meta property="og:site_name" content="BeTrendy">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="{% block og_title %}{{ self.title() }}{% endblock %}">
+  <meta property="og:description" content="{% block og_description %}{{ self.meta_description() }}{% endblock %}">
+  <meta property="og:url" content="{{ app_base_url }}{{ request.path }}">
+  <meta name="twitter:card" content="summary_large_image">
+  {% if analytics_script_url %}
+  <script defer src="{{ analytics_script_url }}"{% if analytics_website_id %} data-website-id="{{ analytics_website_id }}"{% endif %}></script>
+  {% endif %}
 
   <!-- Google Fonts: Syne & Poppins for chunky headers, Inter for clean body -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -29,36 +40,70 @@
   <!-- Navigation Bar -->
   <header class="navbar">
     <div class="container nav-wrapper">
-      <!-- Brand Logo -->
+      <!-- Brand Logo (light-on-dark logo for dark mode) -->
       <a href="{{ url_for('index') }}" class="logo-brand" aria-label="BeTrendy Home">
-        <img src="{{ url_for('static', filename='images/logo-light-bg.png') }}" alt="BeTrendy" class="nav-logo-img">
-        <span class="logo-badge">PRO</span>
+        <img src="{{ url_for('static', filename='images/logo-black.png') }}" alt="BeTrendy" class="nav-logo-img">
+        <span class="logo-badge">LIVE</span>
       </a>
 
-      <!-- Navigation Links -->
-      <nav>
+      <!-- Mobile menu button -->
+      <button type="button" id="navMenuToggle" class="nav-toggle" aria-expanded="false" aria-controls="navCollapse" aria-label="Toggle navigation menu">☰</button>
+
+      <div class="nav-collapse" id="navCollapse">
+      <!-- Navigation Links (DB-driven Men & Women category menus) -->
+      <nav aria-label="Main navigation">
         <ul class="nav-menu">
           <li><a href="{{ url_for('index') }}" class="nav-link {% if request.endpoint == 'index' %}active{% endif %}">Trends</a></li>
+          <li><a href="{{ url_for('explore') }}" class="nav-link {% if request.endpoint in ('explore', 'explore_gender', 'explore_category', 'explore_subcategory') %}active{% endif %}">Explore</a></li>
+
+          {% for g_key in ('men', 'women') %}
+            <li class="nav-dropdown">
+              <a href="{{ url_for('explore_gender', gender=g_key) }}" class="nav-link nav-dropdown-trigger {% if request.view_args and request.view_args.get('gender') == g_key %}active{% endif %}">
+                {{ g_key | title }} <span aria-hidden="true">▾</span>
+              </a>
+              <div class="nav-mega-menu" role="menu">
+                {% if nav_taxonomy and nav_taxonomy.get(g_key) %}
+                  {% for cat in nav_taxonomy[g_key] %}
+                    <div class="mega-col">
+                      <a href="{{ url_for('explore_category', gender=g_key, category_slug=cat.slug) }}" class="mega-cat-link">
+                        {{ cat.name }}
+                      </a>
+                      {% if cat.subcategories %}
+                        <ul class="mega-sub-list">
+                          {% for sub in cat.subcategories %}
+                            <li>
+                              <a href="{{ url_for('explore_subcategory', gender=g_key, category_slug=cat.slug, sub_slug=sub.slug) }}">
+                                {{ sub.name }}
+                              </a>
+                            </li>
+                          {% endfor %}
+                        </ul>
+                      {% endif %}
+                    </div>
+                  {% endfor %}
+                {% else %}
+                  <div class="mega-empty">Run <code>003_seed_taxonomy.sql</code> in Supabase to populate categories.</div>
+                {% endif %}
+              </div>
+            </li>
+          {% endfor %}
+
+          <li><a href="{{ url_for('compare_page') }}" class="nav-link {% if request.endpoint == 'compare_page' %}active{% endif %}">Compare</a></li>
           <li><a href="{{ url_for('favourites_page') }}" class="nav-link {% if request.endpoint == 'favourites_page' %}active{% endif %}">Favourites</a></li>
           <li><a href="{{ url_for('about') }}" class="nav-link {% if request.endpoint == 'about' %}active{% endif %}">About</a></li>
+          {% if current_user.is_admin %}
+            <li><a href="{{ url_for('admin_dashboard') }}" class="nav-link {% if request.endpoint == 'admin_dashboard' %}active{% endif %}">Admin</a></li>
+          {% endif %}
         </ul>
       </nav>
 
       <!-- Right Navigation Actions -->
       <div class="nav-actions">
-        <!-- Sample Data Toggle Switch -->
-        <label class="sample-toggle-wrapper" title="Switch between live Google Trends and local sample dataset">
-          <span>Sample data</span>
-          <span class="toggle-switch">
-            <input type="checkbox" id="sampleDataToggle" {% if force_sample %}checked{% endif %}>
-            <span class="toggle-slider"></span>
-          </span>
-        </label>
-
         <!-- User Authentication State -->
         {% if current_user.is_authenticated %}
           <div style="display: flex; align-items: center; gap: 0.6rem;">
-            <span style="font-weight: 700; font-size: 0.85rem; color: var(--text-primary);">@{{ current_user.username }}</span>
+            <a href="{{ url_for('account') }}" style="font-weight: 700; font-size: 0.85rem; color: var(--text-primary);">@{{ current_user.username }}</a>
+            <a href="{{ url_for('account') }}" class="btn btn-outline btn-sm">Account</a>
             <a href="{{ url_for('logout') }}" class="btn btn-outline btn-sm">Log out</a>
           </div>
         {% else %}
@@ -67,6 +112,7 @@
             <a href="{{ url_for('register') }}" class="btn btn-primary btn-sm">Sign up</a>
           </div>
         {% endif %}
+      </div>
       </div>
     </div>
   </header>
@@ -86,7 +132,7 @@
   </div>
 
   <!-- Main Page Content -->
-  <main class="animate-entrance">
+  <main class="page-transition">
     {% block content %}{% endblock %}
   </main>
 
@@ -104,16 +150,20 @@
         Data: Google Trends. Scores are relative (0 to 100), not search counts.
       </div>
 
-      <div style="font-size: 0.8rem; display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
-        <span>&copy; {{ year }} BeTrendy &bull; College Project Evaluator Edition</span>
-        <span>&bull;</span>
-        <a href="{{ url_for('about') }}" style="color: #cbd5e1; text-decoration: underline;">About</a>
+      <div class="footer-links">
+        <a href="{{ url_for('about') }}">About</a>
+        <a href="{{ url_for('compare_page') }}">Compare</a>
+        <a href="{{ url_for('privacy') }}">Privacy</a>
+        <a href="{{ url_for('terms') }}">Terms</a>
+        <span>&copy; {{ year }} BeTrendy</span>
       </div>
     </div>
   </footer>
 
   <!-- Vanilla JavaScript App Logic -->
+  <script src="{{ url_for('static', filename='js/ui.js') }}"></script>
   <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/auth.js') }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

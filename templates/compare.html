@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+
+{% block title %}Compare Fashion Trends Side by Side | BeTrendy{% endblock %}
+{% block meta_description %}Compare up to 5 clothing styles side by side using real weekly Google Trends interest and backtested reliability metrics.{% endblock %}
+
+{% block content %}
+<div class="container" style="padding-top: 2rem; padding-bottom: 3rem;">
+  <div class="explore-header">
+    <div>
+      <h1 class="brand-font" style="font-size: 2.2rem;">Compare <span class="highlight">Side by Side</span></h1>
+      <p style="color: var(--text-secondary);">Pick up to 5 tracked styles to overlay their real weekly interest and share the URL.</p>
+    </div>
+    <button type="button" id="copyCompareUrl" class="btn btn-outline btn-sm">Copy shareable link</button>
+  </div>
+
+  <form method="GET" action="{{ url_for('compare_page') }}" class="control-bar">
+    <div style="display: flex; flex-wrap: wrap; gap: 0.65rem; align-items: center;">
+      <input
+        type="text"
+        name="items"
+        class="form-control"
+        style="flex: 1; min-width: 240px;"
+        placeholder="Comma-separated slugs (e.g. cargo-pants,baggy-jeans,joggers)"
+        value="{{ selected_slugs | join(',') }}"
+      >
+      <select name="timeframe" class="custom-select">
+        <option value="today 3-m" {% if current_timeframe == 'today 3-m' %}selected{% endif %}>3 Months</option>
+        <option value="today 12-m" {% if current_timeframe == 'today 12-m' %}selected{% endif %}>12 Months</option>
+        <option value="today 5-y" {% if current_timeframe == 'today 5-y' %}selected{% endif %}>5 Years</option>
+      </select>
+      <button type="submit" class="btn btn-primary btn-sm">Compare</button>
+    </div>
+    {% if all_keywords %}
+      <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.65rem;">
+        Available examples:
+        {% for kw in all_keywords[:12] %}
+          <code>{{ kw.slug }}</code>{% if not loop.last %}, {% endif %}
+        {% endfor %}
+      </p>
+    {% endif %}
+  </form>
+
+  {% if selected %}
+    <div class="chart-card" style="margin-bottom: 1.5rem;">
+      <div class="chart-header">
+        <div>
+          <h2 class="chart-title">Weekly Interest Overlay (0–100)</h2>
+          <p class="chart-subtitle">Last updated: {{ last_updated or 'Not fetched yet' }}</p>
+        </div>
+      </div>
+      <div class="chart-canvas-container" style="height: 360px;">
+        <canvas id="compareChart"></canvas>
+      </div>
+    </div>
+
+    <div class="table-card">
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Style</th>
+              <th>Current Score</th>
+              <th>Growth %</th>
+              <th>Status</th>
+              <th>Peak / Low</th>
+              <th>Weeks</th>
+              <th>Forecast</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in selected %}
+              <tr>
+                <td><a href="{{ url_for('trend_detail', slug=item.slug) }}" class="item-title-bold">{{ item.display_name }}</a></td>
+                <td>{{ item.current_score if item.current_score is not none else '—' }}</td>
+                <td>{% if item.growth_rate is not none %}{{ '+' if item.growth_rate > 0 else '' }}{{ item.growth_rate }}%{% else %}—{% endif %}</td>
+                <td><span class="status-pill {% if item.status == 'Rising' %}status-rising{% elif item.status == 'Declining' %}status-declining{% else %}status-stable{% endif %}">{{ item.status }}</span></td>
+                <td>{{ item.peak_score if item.peak_score is not none else '—' }} / {{ item.min_score if item.min_score is not none else '—' }}</td>
+                <td>{{ item.points_count }}</td>
+                <td>
+                  {% if item.forecast and item.forecast.is_reliable %}
+                    {{ item.forecast.label }} (&plusmn;{{ item.forecast.mae }} pts)
+                  {% elif item.forecast %}
+                    <span style="color: var(--text-muted); font-size: 0.8rem;">Hidden (low reliability)</span>
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <p>No items selected or no matching keywords found in the database yet.</p>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const copyBtn = document.getElementById("copyCompareUrl");
+  if (copyBtn) {
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        copyBtn.textContent = "Copied!";
+        setTimeout(() => { copyBtn.textContent = "Copy shareable link"; }, 1800);
+      } catch (e) {
+        prompt("Copy comparison link:", window.location.href);
+      }
+    });
+  }
+  const canvas = document.getElementById("compareChart");
+  if (!canvas) return;
+  const labels = {{ hist_dates | tojson }};
+  const series = {{ series_map | tojson }};
+  const colors = ["#ff2e93", "#ff7a18", "#9333ea", "#3b82f6", "#22c55e"];
+  const datasets = Object.entries(series).map(([name, vals], i) => ({
+    label: name,
+    data: vals,
+    borderColor: colors[i % colors.length],
+    borderWidth: 2.5,
+    tension: 0.25,
+    fill: false,
+    spanGaps: true
+  }));
+  new Chart(canvas.getContext("2d"), {
+    type: "line",
+    data: { labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: window.BeTrendyUI && window.BeTrendyUI.prefersReducedMotion ? false : { duration: 650 },
+      plugins: { legend: { labels: { color: "#e2e8f0" } } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: "#b6bfd3", maxTicksLimit: 10 } },
+        y: { min: 0, max: 100, grid: { color: "rgba(255,255,255,0.08)" }, ticks: { color: "#b6bfd3" } }
+      }
+    }
+  });
+})();
+</script>
+{% endblock %}

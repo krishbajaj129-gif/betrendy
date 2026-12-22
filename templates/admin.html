@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+
+{% block title %}Admin Console | BeTrendy{% endblock %}
+
+{% block content %}
+<div class="container" style="padding-top: 2rem; padding-bottom: 3rem;">
+  <h1 class="brand-font" style="font-size: 2.1rem; margin-bottom: 0.35rem;">Admin Console</h1>
+  <p style="color: var(--text-secondary); margin-bottom: 1.5rem;">Manage categories, tracked keywords (and SerpApi quota), custom requests, and background fetch runs.</p>
+
+  <!-- Recent Fetch Runs -->
+  <section class="guide-card">
+    <h2 style="font-size: 1.2rem; margin-bottom: 0.85rem;">Recent Background Fetch Runs</h2>
+    {% if fetch_runs %}
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead><tr><th>Started</th><th>Provider</th><th>Geo / Range</th><th>Status</th><th>OK / Fail</th><th>Points</th></tr></thead>
+          <tbody>
+            {% for r in fetch_runs %}
+              <tr>
+                <td>{{ r.started_at[:19] | replace('T', ' ') }}</td>
+                <td>{{ r.provider }}</td>
+                <td>{{ r.geo }} / {{ r.timeframe }}</td>
+                <td><span class="status-pill {% if r.status == 'success' %}status-rising{% elif r.status == 'failed' %}status-declining{% else %}status-stable{% endif %}">{{ r.status }}</span></td>
+                <td>{{ r.keywords_succeeded }} / {{ r.keywords_failed }}</td>
+                <td>{{ r.points_written }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p style="color: var(--text-muted);">No fetch runs logged yet.</p>
+    {% endif %}
+  </section>
+
+  <!-- Pending Custom Keyword Requests -->
+  <section class="guide-card">
+    <h2 style="font-size: 1.2rem; margin-bottom: 0.85rem;">Custom Keyword Requests</h2>
+    {% if custom_items %}
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead><tr><th>Term</th><th>Geo</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>
+            {% for c in custom_items %}
+              <tr>
+                <td>{{ c.term }}</td>
+                <td>{{ c.geo }}</td>
+                <td>{{ c.status }}</td>
+                <td style="display: flex; gap: 0.4rem;">
+                  <form method="POST" action="{{ url_for('admin_review_custom_item', item_id=c.id, action='approved') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="term" value="{{ c.term }}">
+                    <input type="hidden" name="geo" value="{{ c.geo }}">
+                    <button type="submit" class="btn btn-primary btn-sm">Approve</button>
+                  </form>
+                  <form method="POST" action="{{ url_for('admin_review_custom_item', item_id=c.id, action='rejected') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-outline btn-sm">Reject</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p style="color: var(--text-muted);">No user requests pending.</p>
+    {% endif %}
+  </section>
+
+  <!-- Manage Categories -->
+  <section class="guide-card">
+    <h2 style="font-size: 1.2rem; margin-bottom: 0.85rem;">Categories</h2>
+    <form method="POST" action="{{ url_for('admin_add_category') }}" style="display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 1rem;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <select name="gender" class="custom-select"><option value="men">Men</option><option value="women">Women</option><option value="unisex">Unisex</option></select>
+      <input type="text" name="name" class="form-control" style="max-width: 220px;" placeholder="Category name" required>
+      <input type="text" name="description" class="form-control" style="flex: 1; min-width: 180px;" placeholder="Short description">
+      <button type="submit" class="btn btn-primary btn-sm">Add Category</button>
+    </form>
+    <div class="table-responsive">
+      <table class="data-table">
+        <thead><tr><th>Gender</th><th>Name</th><th>Slug</th><th>Active</th><th>Toggle</th></tr></thead>
+        <tbody>
+          {% for cat in categories %}
+            <tr>
+              <td>{{ cat.gender }}</td><td>{{ cat.name }}</td><td><code>{{ cat.slug }}</code></td>
+              <td>{{ 'Yes' if cat.is_active else 'No' }}</td>
+              <td>
+                <form method="POST" action="{{ url_for('admin_toggle_category', category_id=cat.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="is_active" value="{{ '0' if cat.is_active else '1' }}">
+                  <button type="submit" class="btn btn-outline btn-sm">{{ 'Disable' if cat.is_active else 'Enable' }}</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Manage Keywords -->
+  <section class="guide-card">
+    <h2 style="font-size: 1.2rem; margin-bottom: 0.85rem;">Keywords ({{ keywords | length }})</h2>
+    <form method="POST" action="{{ url_for('admin_add_keyword') }}" style="display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 1rem;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="text" name="term" class="form-control" style="max-width: 200px;" placeholder="Search term" required>
+      <input type="text" name="display_name" class="form-control" style="max-width: 200px;" placeholder="Display name">
+      <select name="gender" class="custom-select"><option value="men">Men</option><option value="women">Women</option><option value="unisex">Unisex</option></select>
+      <select name="subcategory_id" class="custom-select">
+        <option value="">No group</option>
+        {% for s in subcategories %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
+      </select>
+      <label class="form-check"><input type="checkbox" name="is_active" checked> Active</label>
+      <button type="submit" class="btn btn-primary btn-sm">Add Keyword</button>
+    </form>
+    <div class="table-responsive">
+      <table class="data-table">
+        <thead><tr><th>Term</th><th>Display</th><th>Gender</th><th>Status</th><th>Active</th><th>Toggle</th></tr></thead>
+        <tbody>
+          {% for kw in keywords %}
+            <tr>
+              <td><code>{{ kw.term }}</code></td>
+              <td>{{ kw.display_name }}</td>
+              <td>{{ kw.gender }}</td>
+              <td>{{ kw.data_status }}</td>
+              <td>{{ 'Yes' if kw.is_active else 'No' }}</td>
+              <td>
+                <form method="POST" action="{{ url_for('admin_toggle_keyword', keyword_id=kw.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="is_active" value="{{ '0' if kw.is_active else '1' }}">
+                  <button type="submit" class="btn btn-outline btn-sm">{{ 'Pause' if kw.is_active else 'Track' }}</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}

@@ -1,391 +1,382 @@
 """
-Trend Logic Module for BeTrendy.
-Handles:
-1. Google Trends data fetching via pytrends with multi-batch anchor normalization.
-2. In-memory 1-hour caching and exponential backoff retry for rate limits.
-3. Fallback to curated local dataset (data/sample_trends.json).
-4. Trend analysis comparing Recent Window vs Baseline Window (+/- 15% threshold).
+BeTrendy Trend Processing & Analysis (Phase 2: Real Data Only).
+
+- Contains ZERO pytrends calls, ZERO sample JSON fallbacks, ZERO synthetic numbers.
+- Provides:
+  1. `build_batches()`      — splits keywords into groups of 4 + anchor term.
+  2. `resample_to_weekly()` — resamples daily points (e.g. 3-month view) into weekly means.
+  3. `rescale_batches()`    — rescales multiple batches onto one shared 0-100 scale via anchor.
+  4. `analyze_from_db()`    — builds dashboard/API payloads purely from Supabase rows,
+                              honestly reporting staleness, last_updated, and insufficient data.
 """
-import os
-import json
-import time
-import logging
-from typing import List, Dict, Tuple, Optional, Any
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-# Setup logger for transparency
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("BeTrendy.TrendLogic")
+from providers.base import TrendSeriesResult
 
-# Core curated fashion keywords required by BeTrendy
-MEN_KEYWORDS = [
-    "cargo pants", "oversized t shirt", "linen shirt", "polo t shirt",
-    "bomber jacket", "kurta", "denim jacket", "joggers",
-    "formal shirt", "hoodie", "track pants", "baggy jeans"
-]
-
-WOMEN_KEYWORDS = [
-    "co ord set", "kurti", "palazzo pants", "crop top",
-    "maxi dress", "denim jacket", "saree", "blazer",
-    "wide leg jeans", "oversized shirt", "jumpsuit", "anarkali"
-]
-
-# Anchor term present in every batch to allow relative rescaling across queries
-ANCHOR_KEYWORD = "t shirt"
-
-# Cache TTL: 1 hour (3600 seconds)
-CACHE_TTL = 3600
-_MEMORY_CACHE: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
-
-# Path to the sample data file
-SAMPLE_DATA_PATH = os.path.join(os.path.dirname(__file__), 'data', 'sample_trends.json')
+MIN_POINTS_FOR_VELOCITY = 8
+RISING_THRESHOLD = 15.0
+DECLINING_THRESHOLD = -15.0
+DEFAULT_STALE_AFTER_DAYS = 10
 
 
-def get_default_keywords(category: str = "both") -> List[str]:
-    """
-    Return unique list of fashion keywords based on category.
-    Category can be 'men', 'women', or 'both'.
-    """
-    category = (category or "both").lower()
-    if category == "men":
-        return list(dict.fromkeys(MEN_KEYWORDS))
-    elif category == "women":
-        return list(dict.fromkeys(WOMEN_KEYWORDS))
-    else:
-        # Preserve order while eliminating duplicates (e.g. 'denim jacket')
-        combined = MEN_KEYWORDS + [w for w in WOMEN_KEYWORDS if w not in MEN_KEYWORDS]
-        return list(dict.fromkeys(combined))
-
-
-def get_item_category(item_name: str) -> str:
-    """Classify an item name as 'men', 'women', or 'unisex'."""
-    item = item_name.strip().lower()
-    in_men = item in [k.lower() for k in MEN_KEYWORDS]
-    in_women = item in [k.lower() for k in WOMEN_KEYWORDS]
-    if in_men and in_women:
-        return "unisex"
-    elif in_men:
-        return "men"
-    elif in_women:
-        return "women"
-    return "custom"
-
-
-def load_sample_dataset() -> Dict[str, Any]:
-    """Load the fallback curated sample dataset from disk."""
-    if not os.path.exists(SAMPLE_DATA_PATH):
-        raise FileNotFoundError(f"Sample data file not found at {SAMPLE_DATA_PATH}")
-    with open(SAMPLE_DATA_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def _fetch_from_pytrends(keywords: List[str], timeframe: str, geo: str) -> Optional[pd.DataFrame]:
-    """
-    Execute live batch fetching from Google Trends with pytrends.
-    Batches keywords into groups of 4 + anchor keyword ("t shirt"),
-    then rescales each batch against the anchor keyword to allow cross-batch comparison.
-    """
-    try:
-        from pytrends.request import TrendReq
-    except ImportError:
-        logger.warning("pytrends is not installed.")
-        return None
-
-    # Google Trends allows max 5 keywords per request
-    batch_size = 4
-    batches = [keywords[i:i + batch_size] for i in range(0, len(keywords), batch_size)]
-    
-    # Format geo for pytrends ('ALL' means worldwide -> empty string)
-    pytrends_geo = "" if geo.upper() in ["ALL", "WORLDWIDE", ""] else geo.upper()
-    
-    # Initialize TrendReq with timeout and retry configuration
-    pytrends = TrendReq(hl='en-US', tz=330, timeout=(10, 25), retries=2, backoff_factor=0.5)
-
-    all_batch_dfs = []
-    
-    for idx, batch in enumerate(batches):
-        query_terms = list(dict.fromkeys(batch + [ANCHOR_KEYWORD]))
-        success = False
-        
-        # Exponential backoff retry for Google Trends rate limit (HTTP 429)
-        for attempt in range(3):
-            try:
-                logger.info(f"Pytrends querying batch {idx + 1}/{len(batches)} (attempt {attempt + 1}): {query_terms}")
-                pytrends.build_payload(kw_list=query_terms, cat=0, timeframe=timeframe, geo=pytrends_geo, gprop='')
-                df = pytrends.interest_over_time()
-                if df is not None and not df.empty:
-                    # Drop 'isPartial' column added by pytrends
-                    if 'isPartial' in df.columns:
-                        df = df.drop(columns=['isPartial'])
-                    all_batch_dfs.append(df)
-                    success = True
-                    break
-                else:
-                    time.sleep(1.0)
-            except Exception as ex:
-                logger.warning(f"Batch {idx + 1} attempt {attempt + 1} failed: {ex}")
-                time.sleep(1.5 * (attempt + 1))
-        
-        if not success:
-            logger.error(f"Failed to fetch batch {idx + 1} after 3 attempts.")
-            return None
-            
-        # Avoid hitting Google rate limits too quickly between batches
-        time.sleep(1.0)
-
-    if not all_batch_dfs:
-        return None
-
-    # --- ANCHOR RESCALING ALGORITHM ---
-    # Batch 1 is used as our reference baseline.
-    ref_df = all_batch_dfs[0]
-    if ANCHOR_KEYWORD not in ref_df.columns:
-        return None
-        
-    ref_anchor_mean = ref_df[ANCHOR_KEYWORD].mean()
-    if ref_anchor_mean <= 0:
-        ref_anchor_mean = 1.0
-
-    unified_columns = {}
-    dates_index = ref_df.index
-
-    # Add items from reference batch
-    for col in ref_df.columns:
-        unified_columns[col] = ref_df[col].astype(float).values
-
-    # Rescale subsequent batches
-    for batch_df in all_batch_dfs[1:]:
-        if ANCHOR_KEYWORD in batch_df.columns:
-            batch_anchor_mean = batch_df[ANCHOR_KEYWORD].mean()
-            # Scaling ratio to match reference batch anchor
-            scale_ratio = ref_anchor_mean / max(batch_anchor_mean, 0.001)
-        else:
-            scale_ratio = 1.0
-
-        for col in batch_df.columns:
-            if col != ANCHOR_KEYWORD and col not in unified_columns:
-                # Apply rescale multiplier
-                unified_columns[col] = (batch_df[col].astype(float) * scale_ratio).values
-
-    combined_df = pd.DataFrame(unified_columns, index=dates_index)
-
-    # Normalize entire combined dataset to a 0-100 relative index
-    global_max = combined_df.max().max()
-    if global_max > 0:
-        combined_df = (combined_df / global_max) * 100.0
-
-    return combined_df.round(1)
-
-
-def fetch_trends(
-    keywords: Optional[List[str]] = None,
-    timeframe: str = "today 12-m",
-    geo: str = "IN",
-    force_sample: bool = False
-) -> Dict[str, Any]:
-    """
-    Fetch fashion search trends for given parameters.
-    1. Checks in-memory 1-hour cache.
-    2. If force_sample is False, tries live pytrends with anchor rescaling.
-    3. If pytrends fails or is rate limited, falls back to sample_trends.json.
-    
-    Returns:
-        dict containing:
-        - dates: list of date strings (YYYY-MM-DD)
-        - series: dict of keyword -> list of floats (0 to 100)
-        - is_sample: boolean flag
-        - sample_notice: explanation string if sample data was used
-    """
-    if keywords is None:
-        keywords = get_default_keywords("both")
-        
-    cache_key = (",".join(sorted(keywords)), timeframe, geo.upper())
-    now = time.time()
-
-    # Check cache unless force_sample is explicitly requested
-    if not force_sample and cache_key in _MEMORY_CACHE:
-        cache_entry = _MEMORY_CACHE[cache_key]
-        if now - cache_entry['timestamp'] < CACHE_TTL:
-            logger.info("Serving trends data from 1-hour memory cache.")
-            return cache_entry['data']
-
-    # If force_sample is requested, directly return curated sample data
-    if force_sample:
-        logger.info("Force sample requested. Loading sample_trends.json.")
-        sample_data = load_sample_dataset()
-        result = _filter_sample_data(sample_data, keywords, geo)
-        result['is_sample'] = True
-        result['sample_notice'] = "Showing sample data (sample mode enabled)."
-        return result
-
-    # Try live Google Trends via pytrends
-    live_df = _fetch_from_pytrends(keywords, timeframe, geo)
-    if live_df is not None and not live_df.empty:
-        dates = [d.strftime("%Y-%m-%d") for d in live_df.index]
-        series = {}
-        for kw in keywords:
-            if kw in live_df.columns:
-                series[kw] = [float(v) for v in live_df[kw].tolist()]
-            elif kw.lower() in [c.lower() for c in live_df.columns]:
-                matching_col = next(c for c in live_df.columns if c.lower() == kw.lower())
-                series[kw] = [float(v) for v in live_df[matching_col].tolist()]
-                
-        result = {
-            'dates': dates,
-            'series': series,
-            'is_sample': False,
-            'sample_notice': ""
-        }
-        # Save to memory cache
-        _MEMORY_CACHE[cache_key] = {'timestamp': now, 'data': result}
-        return result
-
-    # Fallback to sample data when live fetch fails
-    logger.warning("Pytrends live fetch returned no data or hit rate limits. Falling back to sample data.")
-    sample_data = load_sample_dataset()
-    result = _filter_sample_data(sample_data, keywords, geo)
-    result['is_sample'] = True
-    result['sample_notice'] = "Showing sample data (Google Trends rate limited or offline)."
-    return result
-
-
-def _filter_sample_data(sample_data: Dict[str, Any], keywords: List[str], geo: str) -> Dict[str, Any]:
-    """Filter and adjust sample trends by requested keywords and geo."""
-    dates = sample_data.get("dates", [])
-    raw_series = sample_data.get("series", {})
-    multipliers = sample_data.get("regional_multipliers", {}).get(geo.upper(), {})
-    
-    filtered_series = {}
+def build_batches(
+    keywords: List[str],
+    anchor_term: str = "t shirt",
+    max_per_query: int = 5,
+) -> List[List[str]]:
+    """Split non-anchor keywords into batches leaving 1 slot for `anchor_term`."""
+    anchor = anchor_term.strip().lower()
+    unique_items = []
+    seen = set()
     for kw in keywords:
-        kw_lower = kw.strip().lower()
-        if kw_lower in raw_series:
-            vals = raw_series[kw_lower]
-        else:
-            # For custom added items not in sample data, generate synthetic baseline
-            # using hash-based seed for consistent and explainable visualization
-            seed_val = abs(hash(kw_lower)) % 40 + 35
-            vals = [max(10, min(100, round(seed_val + np.sin(i * 0.4) * 8 + (i * 0.2), 1))) for i in range(len(dates))]
+        term = kw.strip().lower()
+        if term and term != anchor and term not in seen:
+            seen.add(term)
+            unique_items.append(term)
 
-        # Apply regional multiplier if available
-        if kw_lower in multipliers:
-            factor = multipliers[kw_lower]
-            vals = [max(5, min(100, round(v * factor, 1))) for v in vals]
-            
-        filtered_series[kw] = vals
+    if not unique_items:
+        return [[anchor]]
+
+    chunk_size = max(1, max_per_query - 1)
+    batches: List[List[str]] = []
+    for i in range(0, len(unique_items), chunk_size):
+        chunk = unique_items[i : i + chunk_size]
+        batches.append(chunk + [anchor])
+    return batches
+
+
+def resample_to_weekly(
+    dates: List[str],
+    series: Dict[str, List[Optional[float]]],
+    granularity: str = "weekly",
+) -> Tuple[List[str], Dict[str, List[Optional[float]]], bool]:
+    """
+    Ensure a series is stored at weekly granularity.
+    Daily (or sub-weekly) data such as the 3-month view is averaged into
+    Sunday-ending weekly buckets (`W-SUN`) without inventing empty weeks.
+    """
+    if not dates or not series:
+        return [], {}, False
+
+    dt_index = pd.to_datetime(dates, errors="coerce")
+    valid_mask = ~dt_index.isna()
+    if not valid_mask.any():
+        return [], {}, False
+
+    df = pd.DataFrame(series, index=dt_index)[valid_mask].sort_index()
+    # Coerce everything to float (None -> NaN)
+    for col in df.columns:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    needs_resample = granularity == "daily"
+    if not needs_resample and len(df.index) >= 3:
+        median_gap_days = df.index.to_series().diff().dt.days.median()
+        if pd.notna(median_gap_days) and median_gap_days < 6:
+            needs_resample = True
+
+    if not needs_resample:
+        out_dates = [d.strftime("%Y-%m-%d") for d in df.index]
+        out_series = {
+            col: [None if pd.isna(v) else round(float(v), 2) for v in df[col].tolist()]
+            for col in df.columns
+        }
+        return out_dates, out_series, False
+
+    weekly_df = df.resample("W-SUN").mean().dropna(how="all")
+    out_dates = [d.strftime("%Y-%m-%d") for d in weekly_df.index]
+    out_series = {
+        col: [None if pd.isna(v) else round(float(v), 2) for v in weekly_df[col].tolist()]
+        for col in weekly_df.columns
+    }
+    return out_dates, out_series, True
+
+
+def rescale_batches(
+    batch_results: List[TrendSeriesResult],
+    anchor_term: str = "t shirt",
+    apply_rescaling: bool = True,
+) -> Tuple[List[str], Dict[str, List[Optional[float]]], Dict[str, List[Optional[float]]], bool, List[str]]:
+    """
+    Align and rescale weekly batch results onto one unified 0-100 scale using `anchor_term`.
+
+    Returns:
+        (dates, normalized_series, raw_series, is_resampled, warnings)
+    Never invents values: if a batch's anchor has zero/missing mean, that batch is
+    excluded with a warning rather than fabricating a scale factor.
+    """
+    warnings: List[str] = []
+    if not batch_results:
+        return [], {}, {}, False, ["No batch results returned from provider."]
+
+    anchor = anchor_term.strip().lower()
+    any_resampled = False
+    frames: List[pd.DataFrame] = []
+
+    for idx, batch in enumerate(batch_results):
+        w_dates, w_series, resampled = resample_to_weekly(
+            batch.dates, batch.series, granularity=batch.raw_granularity
+        )
+        if resampled:
+            any_resampled = True
+        if not w_dates:
+            warnings.append(f"Batch {idx + 1} returned no valid weekly data points.")
+            continue
+        df = pd.DataFrame(w_series, index=pd.to_datetime(w_dates))
+        frames.append(df)
+
+    if not frames:
+        return [], {}, {}, any_resampled, warnings or ["All batches were empty."]
+
+    # Track raw unscaled values aligned on sorted union of dates
+    all_dates = sorted({d for df in frames for d in df.index})
+    raw_df = pd.DataFrame(index=all_dates)
+    scaled_df = pd.DataFrame(index=all_dates)
+
+    if apply_rescaling:
+        ref_df = frames[0]
+        if anchor not in ref_df.columns:
+            return [], {}, {}, any_resampled, [
+                f"Reference batch is missing anchor keyword '{anchor}'."
+            ]
+        ref_anchor_mean = ref_df[anchor].dropna().mean()
+        if pd.isna(ref_anchor_mean) or ref_anchor_mean <= 0:
+            return [], {}, {}, any_resampled, [
+                f"Anchor keyword '{anchor}' has zero/missing mean in reference batch; cannot rescale honestly."
+            ]
+
+        for col in ref_df.columns:
+            raw_df[col] = ref_df[col].reindex(all_dates)
+            scaled_df[col] = ref_df[col].reindex(all_dates)
+
+        for idx, bdf in enumerate(frames[1:], start=2):
+            if anchor not in bdf.columns:
+                warnings.append(f"Batch {idx} missing anchor '{anchor}'; skipped to avoid distorted scaling.")
+                continue
+            batch_anchor_mean = bdf[anchor].dropna().mean()
+            if pd.isna(batch_anchor_mean) or batch_anchor_mean <= 0:
+                warnings.append(f"Batch {idx} anchor '{anchor}' mean is zero/missing; skipped.")
+                continue
+            ratio = float(ref_anchor_mean) / float(batch_anchor_mean)
+            for col in bdf.columns:
+                if col == anchor or col in scaled_df.columns:
+                    continue
+                raw_df[col] = bdf[col].reindex(all_dates)
+                scaled_df[col] = bdf[col].reindex(all_dates) * ratio
+    else:
+        for df in frames:
+            for col in df.columns:
+                if col not in scaled_df.columns:
+                    raw_df[col] = df[col].reindex(all_dates)
+                    scaled_df[col] = df[col].reindex(all_dates)
+
+    if scaled_df.empty:
+        return [], {}, {}, any_resampled, warnings
+
+    global_max = scaled_df.max().max()
+    if pd.notna(global_max) and global_max > 0:
+        norm_df = (scaled_df / float(global_max)) * 100.0
+    else:
+        norm_df = scaled_df.copy()
+
+    out_dates = [d.strftime("%Y-%m-%d") for d in norm_df.index]
+    norm_series = {
+        col: [None if pd.isna(v) else round(max(0.0, min(100.0, float(v))), 2) for v in norm_df[col].tolist()]
+        for col in norm_df.columns
+    }
+    raw_series = {
+        col: [None if pd.isna(v) else round(float(v), 3) for v in raw_df[col].tolist()]
+        for col in raw_df.columns
+    }
+    return out_dates, norm_series, raw_series, any_resampled, warnings
+
+
+def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def analyze_single_keyword(
+    keyword_row: Dict[str, Any],
+    point_rows: List[Dict[str, Any]],
+    forecast_row: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Compute velocity metrics for one keyword strictly from real DB points."""
+    sorted_pts = sorted(point_rows, key=lambda r: r["point_date"])
+    dates = [r["point_date"] for r in sorted_pts]
+    values = [float(r["score"]) for r in sorted_pts if r.get("score") is not None]
+    last_fetched = max((r.get("fetched_at") for r in sorted_pts if r.get("fetched_at")), default=None)
+    if not last_fetched:
+        last_fetched = keyword_row.get("last_fetched_at")
+
+    data_status = keyword_row.get("data_status", "pending")
+    n_points = len(values)
+    current_score = round(values[-1], 1) if n_points > 0 else None
+    peak_score = round(max(values), 1) if n_points > 0 else None
+    min_score = round(min(values), 1) if n_points > 0 else None
+    sparkline = [round(v, 1) for v in values[-12:]] if n_points > 0 else []
+
+    baseline_score: Optional[float] = None
+    recent_score: Optional[float] = None
+    growth_rate: Optional[float] = None
+    status = "Insufficient Data"
+
+    if n_points >= MIN_POINTS_FOR_VELOCITY:
+        arr = np.array(values, dtype=float)
+        window = max(4, int(n_points * 0.25))
+        recent_vals = arr[n_points - window :]
+        baseline_vals = arr[max(0, n_points - 2 * window) : n_points - window]
+
+        if len(baseline_vals) > 0:
+            recent_mean = float(np.mean(recent_vals))
+            baseline_mean = float(np.mean(baseline_vals))
+            recent_score = round(recent_mean, 1)
+            baseline_score = round(baseline_mean, 1)
+
+            if baseline_mean > 0:
+                growth_rate = round(((recent_mean - baseline_mean) / baseline_mean) * 100.0, 1)
+                if growth_rate >= RISING_THRESHOLD:
+                    status = "Rising"
+                elif growth_rate <= DECLINING_THRESHOLD:
+                    status = "Declining"
+                else:
+                    status = "Stable"
+            else:
+                status = "Insufficient Data"
+
+    forecast_summary = None
+    if forecast_row:
+        forecast_summary = {
+            "is_reliable": bool(forecast_row.get("is_reliable", False)),
+            "label": forecast_row.get("label") if forecast_row.get("is_reliable") else None,
+            "slope": float(forecast_row["slope"]) if forecast_row.get("slope") is not None else None,
+            "mae": float(forecast_row["mae"]) if forecast_row.get("mae") is not None else None,
+            "mape": float(forecast_row["mape"]) if forecast_row.get("mape") is not None else None,
+            "backtest_weeks": forecast_row.get("backtest_weeks"),
+            "unreliable_reason": forecast_row.get("unreliable_reason"),
+            "trained_at": forecast_row.get("trained_at"),
+        }
 
     return {
-        'dates': dates,
-        'series': filtered_series
+        "id": keyword_row.get("id"),
+        "name": keyword_row.get("term", ""),
+        "display_name": keyword_row.get("display_name") or keyword_row.get("term", "").title(),
+        "slug": keyword_row.get("slug", ""),
+        "category": keyword_row.get("gender", "unisex"),
+        "subcategory_id": keyword_row.get("subcategory_id"),
+        "current_score": current_score,
+        "baseline_score": baseline_score,
+        "recent_score": recent_score,
+        "growth_rate": growth_rate,
+        "status": status,
+        "data_status": data_status,
+        "is_stale": data_status == "stale",
+        "points_count": n_points,
+        "peak_score": peak_score,
+        "min_score": min_score,
+        "sparkline": sparkline,
+        "dates": dates,
+        "full_series": [round(v, 2) for v in values],
+        "last_fetched_at": last_fetched,
+        "forecast": forecast_summary,
     }
 
 
-def analyze_trends(trend_data: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Analyze search interest time series.
-    Compares the Recent Window with the Baseline Window:
-    - Recent window: last 25% of points (minimum 4 weeks).
-    - Baseline window: preceding window of equal duration.
-    - Growth % = ((Recent_Mean - Baseline_Mean) / max(Baseline_Mean, 1.0)) * 100
-    - Status:
-        - Growth >= +15%: 'Rising'
-        - Growth <= -15%: 'Declining'
-        - Otherwise: 'Stable'
-        
-    Returns:
-        Structured dictionary containing analyzed items, top 3 rising,
-        summary statistics, and dynamic hero headline.
-    """
-    dates = trend_data.get('dates', [])
-    series = trend_data.get('series', {})
-    is_sample = trend_data.get('is_sample', False)
-    sample_notice = trend_data.get('sample_notice', '')
+def analyze_from_db(
+    keyword_rows: List[Dict[str, Any]],
+    trend_point_rows: List[Dict[str, Any]],
+    forecast_rows: Optional[List[Dict[str, Any]]] = None,
+    latest_run: Optional[Dict[str, Any]] = None,
+    stale_after_days: int = DEFAULT_STALE_AFTER_DAYS,
+) -> Dict[str, Any]:
+    """Assemble full trends API response solely from Supabase rows."""
+    points_by_kw: Dict[str, List[Dict[str, Any]]] = {}
+    for row in trend_point_rows:
+        points_by_kw.setdefault(row["keyword_id"], []).append(row)
 
-    n_points = len(dates)
-    if n_points < 4:
-        raise ValueError("Insufficient data points for trend analysis (requires >= 4).")
+    forecasts_by_kw: Dict[str, Dict[str, Any]] = {}
+    for row in forecast_rows or []:
+        forecasts_by_kw[row["keyword_id"]] = row
 
-    # Define window sizes
-    window_size = max(4, int(n_points * 0.25))
-    recent_slice = slice(n_points - window_size, n_points)
-    baseline_slice = slice(max(0, n_points - (2 * window_size)), n_points - window_size)
+    items: List[Dict[str, Any]] = []
+    all_dates_set = set()
+    latest_fetched_dt: Optional[datetime] = None
 
-    analyzed_items = []
-
-    for item_name, values in series.items():
-        if not values or len(values) < 4:
+    for kw in keyword_rows:
+        if kw.get("is_anchor"):
             continue
+        kw_points = points_by_kw.get(kw["id"], [])
+        item = analyze_single_keyword(kw, kw_points, forecasts_by_kw.get(kw["id"]))
+        items.append(item)
+        all_dates_set.update(item["dates"])
+        dt = _parse_iso(item["last_fetched_at"])
+        if dt and (latest_fetched_dt is None or dt > latest_fetched_dt):
+            latest_fetched_dt = dt
 
-        arr = np.array(values, dtype=float)
-        recent_vals = arr[recent_slice]
-        baseline_vals = arr[baseline_slice]
+    # Sort items with computable growth rate first (descending), then insufficient data last
+    items.sort(
+        key=lambda x: (
+            x["growth_rate"] is not None,
+            x["growth_rate"] if x["growth_rate"] is not None else -9999.0,
+        ),
+        reverse=True,
+    )
 
-        recent_mean = float(np.mean(recent_vals))
-        baseline_mean = float(np.mean(baseline_vals)) if len(baseline_vals) > 0 else 1.0
-        
-        # Calculate growth rate
-        if baseline_mean > 0:
-            growth_rate = ((recent_mean - baseline_mean) / baseline_mean) * 100.0
+    data_available = any(item["points_count"] > 0 for item in items)
+    last_updated = latest_fetched_dt.isoformat() if latest_fetched_dt else None
+
+    is_stale = False
+    stale_notice = ""
+    if latest_run and latest_run.get("status") in ("failed", "partial"):
+        is_stale = True
+        if data_available and last_updated:
+            stale_notice = (
+                "Showing last real data while the latest refresh encountered an issue. "
+                "Data may be outdated."
+            )
         else:
-            growth_rate = 0.0
+            stale_notice = "The latest data refresh failed and no real search data is stored yet."
+    elif latest_fetched_dt is not None:
+        age_days = (datetime.now(timezone.utc) - latest_fetched_dt).total_seconds() / 86400.0
+        if age_days > stale_after_days:
+            is_stale = True
+            stale_notice = f"Data is {int(age_days)} days old (older than {stale_after_days}-day refresh target)."
+    elif any(i["data_status"] == "stale" for i in items):
+        is_stale = True
+        stale_notice = "Showing previously fetched real data marked as stale."
 
-        growth_rate = round(growth_rate, 1)
+    rising_items = [i for i in items if i["status"] == "Rising" and i["growth_rate"] is not None]
+    top_rising = rising_items[:3]
 
-        # Categorize trend status
-        if growth_rate >= 15.0:
-            status = "Rising"
-        elif growth_rate <= -15.0:
-            status = "Declining"
-        else:
-            status = "Stable"
-
-        current_score = round(float(arr[-1]), 1)
-        peak_score = round(float(np.max(arr)), 1)
-        min_score = round(float(np.min(arr)), 1)
-        sparkline = [round(float(v), 1) for v in arr[-12:].tolist()]
-
-        analyzed_items.append({
-            'name': item_name,
-            'category': get_item_category(item_name),
-            'current_score': current_score,
-            'baseline_score': round(baseline_mean, 1),
-            'recent_score': round(recent_mean, 1),
-            'growth_rate': growth_rate,
-            'status': status,
-            'peak_score': peak_score,
-            'min_score': min_score,
-            'sparkline': sparkline,
-            'full_series': [round(float(v), 1) for v in values]
-        })
-
-    # Sort items by growth rate descending (highest movers at the top)
-    analyzed_items.sort(key=lambda x: x['growth_rate'], reverse=True)
-
-    # Top 3 rising items (must be 'Rising' status if available)
-    rising_candidates = [i for i in analyzed_items if i['status'] == 'Rising']
-    if len(rising_candidates) >= 3:
-        top_rising = rising_candidates[:3]
-    else:
-        top_rising = analyzed_items[:3]
-
-    # Generate dynamic hero headline built from real data
     if top_rising:
         leader = top_rising[0]
-        leader_name = leader['name'].title()
-        leader_growth = abs(leader['growth_rate'])
-        hero_headline = f"{leader_name} searches are up {int(leader_growth)}%!"
+        hero_headline = f"{leader['display_name']} searches are up {int(round(leader['growth_rate']))}%!"
+    elif data_available:
+        hero_headline = "Real Search Interest, Tracked Weekly"
     else:
-        hero_headline = "Streetwear Trends in Real Time"
+        hero_headline = "Waiting for First Real Trend Refresh"
 
     return {
-        'items': analyzed_items,
-        'dates': dates,
-        'top_rising': top_rising,
-        'hero_headline': hero_headline,
-        'is_sample': is_sample,
-        'sample_notice': sample_notice,
-        'total_items': len(analyzed_items),
-        'rising_count': sum(1 for i in analyzed_items if i['status'] == 'Rising'),
-        'declining_count': sum(1 for i in analyzed_items if i['status'] == 'Declining'),
-        'stable_count': sum(1 for i in analyzed_items if i['status'] == 'Stable')
+        "items": items,
+        "dates": sorted(all_dates_set),
+        "top_rising": top_rising,
+        "hero_headline": hero_headline,
+        "data_available": data_available,
+        "last_updated": last_updated,
+        "is_stale": is_stale,
+        "stale_notice": stale_notice,
+        "total_items": len(items),
+        "rising_count": len(rising_items),
+        "declining_count": sum(1 for i in items if i["status"] == "Declining"),
+        "stable_count": sum(1 for i in items if i["status"] == "Stable"),
+        "insufficient_count": sum(1 for i in items if i["status"] == "Insufficient Data"),
     }

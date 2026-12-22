@@ -1,0 +1,279 @@
+{% extends "base.html" %}
+
+{% block title %}{{ keyword.display_name }} Search Trend &amp; Forecast | BeTrendy{% endblock %}
+{% block meta_description %}Real Google Trends weekly search interest and backtested forecast for {{ keyword.display_name }} in {{ geo }}.{% endblock %}
+
+{% block content %}
+<div class="container" style="padding-top: 1.5rem; padding-bottom: 3rem;">
+
+  <!-- Breadcrumbs -->
+  <nav class="breadcrumbs" aria-label="Breadcrumb">
+    {% for crumb in breadcrumbs %}
+      {% if crumb.url and not loop.last %}
+        <a href="{{ crumb.url }}">{{ crumb.label }}</a>
+        <span class="crumb-sep" aria-hidden="true">›</span>
+      {% else %}
+        <span aria-current="page">{{ crumb.label }}</span>
+      {% endif %}
+    {% endfor %}
+  </nav>
+
+  <!-- Hero Header -->
+  <section class="detail-hero">
+    <div class="detail-media">
+      <img
+        src="{{ url_for('static', filename='images/' ~ (keyword.slug | lower) ~ '.jpg') }}"
+        alt="{{ keyword.display_name }}"
+        class="hang-tag-img"
+        onerror="this.onerror=null; this.src='{{ url_for('static', filename='images/default-item.svg') }}';"
+      >
+    </div>
+
+    <div class="detail-summary">
+      <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.5rem;">
+        <span class="status-pill {% if keyword.status == 'Rising' %}status-rising{% elif keyword.status == 'Declining' %}status-declining{% else %}status-stable{% endif %}">
+          {{ keyword.status }}
+        </span>
+        {% if keyword.is_stale %}
+          <span class="status-pill status-declining">Stale Data</span>
+        {% endif %}
+        <span class="item-category-tag">{{ keyword.category | title }} &bull; {{ geo }}</span>
+      </div>
+
+      <h1 class="brand-font" style="font-size: 2.3rem; margin-bottom: 0.75rem;">{{ keyword.display_name }}</h1>
+
+      <div class="detail-kpi-grid">
+        <div class="detail-kpi">
+          <span class="kpi-label">Current Score</span>
+          <span class="kpi-value">{{ keyword.current_score if keyword.current_score is not none else '—' }}<small>/100</small></span>
+        </div>
+        <div class="detail-kpi">
+          <span class="kpi-label">Growth vs Baseline</span>
+          <span class="kpi-value">
+            {% if keyword.growth_rate is not none %}
+              {{ '+' if keyword.growth_rate > 0 else '' }}{{ keyword.growth_rate }}%
+            {% else %}
+              —
+            {% endif %}
+          </span>
+        </div>
+        <div class="detail-kpi">
+          <span class="kpi-label">Peak / Low</span>
+          <span class="kpi-value" style="font-size: 1.25rem;">
+            {{ keyword.peak_score if keyword.peak_score is not none else '—' }} / {{ keyword.min_score if keyword.min_score is not none else '—' }}
+          </span>
+        </div>
+        <div class="detail-kpi">
+          <span class="kpi-label">Weeks Tracked</span>
+          <span class="kpi-value">{{ keyword.points_count }}</span>
+        </div>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-top: 1.25rem;">
+        <button
+          type="button"
+          class="btn btn-primary btn-sm detail-save-btn {% if is_favourite %}active{% endif %}"
+          data-keyword-id="{{ keyword.id }}"
+          data-item-name="{{ keyword.name }}"
+        >
+          {% if is_favourite %}♥ Saved to Watchlist{% else %}♡ Save to Watchlist{% endif %}
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          id="copyShareBtn"
+          data-share-url="{{ app_base_url }}{{ url_for('trend_detail', slug=keyword.slug) }}?geo={{ geo }}&timeframe={{ timeframe | urlencode }}"
+        >
+          Share Link
+        </button>
+
+        {% for tf_val, tf_label in (('today 3-m', '3M'), ('today 12-m', '12M'), ('today 5-y', '5Y')) %}
+          <a
+            href="{{ url_for('trend_detail', slug=keyword.slug) }}?geo={{ geo }}&timeframe={{ tf_val | urlencode }}"
+            class="btn btn-outline btn-sm {% if timeframe == tf_val %}btn-dark{% endif %}"
+          >{{ tf_label }}</a>
+        {% endfor %}
+      </div>
+
+      <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 0.85rem;">
+        Last updated: {{ keyword.last_fetched_at or 'Not fetched yet' }}
+        &bull; Search term: <code>{{ keyword.name }}</code>
+      </p>
+    </div>
+  </section>
+
+  <!-- Trend & Forecast Chart Card -->
+  <section class="chart-card" style="margin-top: 2rem;">
+    <div class="chart-header">
+      <div>
+        <h2 class="chart-title">Weekly Search Interest &amp; Forecast</h2>
+        <p class="chart-subtitle">
+          Scores are relative (0–100), not search counts. Last updated: {{ keyword.last_fetched_at or 'Not fetched yet' }}
+        </p>
+      </div>
+    </div>
+
+    {% if keyword.points_count >= 2 %}
+      <div class="chart-canvas-container" style="height: 360px;">
+        <canvas id="detailTrendChart"></canvas>
+      </div>
+    {% else %}
+      <div class="empty-state" style="margin: 1rem 0;">
+        <p><strong>Not enough real search data yet</strong> to draw a chart for {{ keyword.display_name }}.</p>
+      </div>
+    {% endif %}
+
+    {% if forecast %}
+      <div class="forecast-trajectories" style="margin-top: 1rem;">
+        {% if forecast.is_reliable %}
+          <div class="traj-pill {% if forecast.label == 'Expected to rise' %}rise{% elif forecast.label == 'Expected to fall' %}fall{% else %}hold{% endif %}">
+            <strong>{{ forecast.label }}</strong>
+            {% if forecast.mae is not none %}
+              &bull; Typical error: &plusmn;{{ forecast.mae }} pts ({{ forecast.backtest_weeks }}w backtest)
+            {% endif %}
+          </div>
+        {% else %}
+          <div class="traj-pill hold">
+            {{ forecast.unreliable_reason or 'Forecast hidden because reliability checks were not met.' }}
+          </div>
+        {% endif %}
+      </div>
+      <div class="chart-note"><span>{{ forecast.disclaimer }}</span></div>
+    {% endif %}
+  </section>
+
+  <!-- Similar Items -->
+  {% if similar_items %}
+    <section style="margin-top: 2.5rem;">
+      <div class="section-header">
+        <h2 class="section-title">Similar Styles</h2>
+      </div>
+      <div class="explore-grid">
+        {% for sim in similar_items %}
+          <a href="{{ url_for('trend_detail', slug=sim.slug) }}?geo={{ geo }}&timeframe={{ timeframe | urlencode }}" class="explore-type-card">
+            <div class="explore-card-media">
+              <img
+                src="{{ url_for('static', filename='images/' ~ (sim.slug | lower) ~ '.jpg') }}"
+                alt="{{ sim.display_name }}"
+                class="hang-tag-img"
+                loading="lazy"
+                onerror="this.onerror=null; this.src='{{ url_for('static', filename='images/default-item.svg') }}';"
+              >
+            </div>
+            <div class="explore-card-body">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
+                <h3>{{ sim.display_name }}</h3>
+                <span class="status-pill {% if sim.status == 'Rising' %}status-rising{% elif sim.status == 'Declining' %}status-declining{% else %}status-stable{% endif %}">
+                  {{ sim.status }}
+                </span>
+              </div>
+              <div class="explore-card-meta">
+                <span>Score: <strong>{{ sim.current_score if sim.current_score is not none else '—' }}</strong></span>
+                <span>Growth: <strong>{% if sim.growth_rate is not none %}{{ '+' if sim.growth_rate > 0 else '' }}{{ sim.growth_rate }}%{% else %}—{% endif %}</strong></span>
+              </div>
+            </div>
+          </a>
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const canvas = document.getElementById("detailTrendChart");
+  if (canvas) {
+    const histDates = {{ keyword.dates | tojson }};
+    const histVals = {{ keyword.full_series | tojson }};
+    const fc = {{ (forecast or {}) | tojson }};
+    const fcDates = (fc.is_reliable && fc.forecast_dates) ? fc.forecast_dates : [];
+    const fcVals = (fc.is_reliable && fc.forecast_values) ? fc.forecast_values : [];
+
+    const labels = [...histDates, ...fcDates];
+    const datasets = [{
+      label: "Actual Interest (0–100)",
+      data: [...histVals, ...fcDates.map(() => null)],
+      borderColor: "#ff2e93",
+      backgroundColor: "rgba(255,46,147,0.12)",
+      borderWidth: 2.5,
+      tension: 0.25,
+      fill: true,
+      pointRadius: 2
+    }];
+
+    if (fc.is_reliable && fcVals.length > 0 && histVals.length > 0) {
+      const dashed = histVals.map((_, i) => i === histVals.length - 1 ? histVals[i] : null);
+      for (const v of fcVals) dashed.push(v);
+      datasets.push({
+        label: `8-Week Forecast (±${fc.mae ?? '?'} pts)`,
+        data: dashed,
+        borderColor: "#7928ca",
+        borderWidth: 2.5,
+        borderDash: [6, 6],
+        tension: 0.2,
+        pointRadius: 3,
+        fill: false
+      });
+    }
+
+    new Chart(canvas.getContext("2d"), {
+      type: "line",
+      data: { labels, datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: window.BeTrendyUI && window.BeTrendyUI.prefersReducedMotion ? false : { duration: 650 },
+        plugins: { legend: { labels: { color: "#e2e8f0" } } },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: "#b6bfd3" } },
+          y: { min: 0, max: 100, grid: { color: "rgba(255,255,255,0.08)" }, ticks: { color: "#b6bfd3" } }
+        }
+      }
+    });
+  }
+
+  const shareBtn = document.getElementById("copyShareBtn");
+  if (shareBtn) {
+    shareBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(shareBtn.dataset.shareUrl);
+        shareBtn.textContent = "Link copied!";
+        setTimeout(() => { shareBtn.textContent = "Share Link"; }, 1800);
+      } catch (e) {
+        prompt("Copy this shareable link:", shareBtn.dataset.shareUrl);
+      }
+    });
+  }
+
+  const saveBtn = document.querySelector(".detail-save-btn");
+  if (saveBtn) {
+    saveBtn.addEventListener("click", async () => {
+      const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+      const res = await fetch("/api/favourites/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": token },
+        body: JSON.stringify({ keyword_id: saveBtn.dataset.keywordId, item_name: saveBtn.dataset.itemName })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        if (confirm("Log in to save items to your watchlist. Log in now?")) {
+          window.location.href = data.login_url || "/login";
+        }
+        return;
+      }
+      if (res.ok) {
+        saveBtn.classList.toggle("active", Boolean(data.saved));
+        saveBtn.textContent = data.saved ? "♥ Saved to Watchlist" : "♡ Save to Watchlist";
+        if (data.saved && window.BeTrendyUI) window.BeTrendyUI.triggerHeartPop(saveBtn);
+      } else {
+        alert(data.error || "Could not update watchlist.");
+      }
+    });
+  }
+})();
+</script>
+{% endblock %}
